@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+             xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+             xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+             xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+             targetNamespace="http://bpmn.io/schema/bpmn"
+             exporter="HDT-BPMN"
+             exporterVersion="1.0">
+
+  <process id="ai_feedback_workflow"
+           name="AI Feedback and Model Update Workflow"
+           camunda:historyTimeToLive="180"
+           isExecutable="true">
+
+    <!-- ============================================================
+         START: AI output is available for a case
+         ============================================================ -->
+    <startEvent id="start" name="AI output available for case">
+      <outgoing>flow_start_auth</outgoing>
+    </startEvent>
+
+    <!-- ============================================================
+         USER TASK 1: Authenticate and authorize user
+         The desktop app auto-completes this task since the user is
+         already authenticated via the Identity Provider.
+         ============================================================ -->
+    <userTask id="task_authenticate"
+              name="Authenticate and authorize user"
+              camunda:formKey="app:authenticate">
+      <incoming>flow_start_auth</incoming>
+      <outgoing>flow_auth_discuss</outgoing>
+    </userTask>
+
+    <!-- ============================================================
+         USER TASK 2: Discuss prediction explanation with AI agent
+         User types a message. On submit they also declare whether
+         they want to continue the discussion (furtherDiscussion=true)
+         or are ready to formulate feedback (furtherDiscussion=false).
+         ============================================================ -->
+    <userTask id="task_discuss"
+              name="Discuss prediction explanation with AI agent"
+              camunda:formKey="app:discuss">
+      <incoming>flow_auth_discuss</incoming>
+      <incoming>flow_back_to_discuss</incoming>
+      <outgoing>flow_discuss_retrieve</outgoing>
+    </userTask>
+
+    <!-- ============================================================
+         SERVICE TASK: Retrieve AI chatbot response
+         External worker calls the AI Agent microservice and stores
+         the response in the process variable `aiResponse`.
+         ============================================================ -->
+    <serviceTask id="task_retrieve_ai"
+                 name="Retrieve AI chatbot response"
+                 camunda:type="external"
+                 camunda:topic="retrieve-ai-chatbot">
+      <incoming>flow_discuss_retrieve</incoming>
+      <outgoing>flow_retrieve_gateway</outgoing>
+    </serviceTask>
+
+    <!-- ============================================================
+         EXCLUSIVE GATEWAY: Further discussion?
+         Routes based on the `furtherDiscussion` variable set by the
+         user when completing task_discuss.
+         ============================================================ -->
+    <exclusiveGateway id="gateway_further_discussion"
+                      name="Further discussion?"
+                      default="flow_to_formulate">
+      <incoming>flow_retrieve_gateway</incoming>
+      <outgoing>flow_back_to_discuss</outgoing>
+      <outgoing>flow_to_formulate</outgoing>
+    </exclusiveGateway>
+
+    <!-- Back-loop: user wants to continue chatting -->
+    <sequenceFlow id="flow_back_to_discuss"
+                  name="Further discussion"
+                  sourceRef="gateway_further_discussion"
+                  targetRef="task_discuss">
+      <conditionExpression xsi:type="tFormalExpression">${furtherDiscussion == true}</conditionExpression>
+    </sequenceFlow>
+
+    <!-- Forward: user is ready to submit feedback (default) -->
+    <sequenceFlow id="flow_to_formulate"
+                  name="Ready to formulate feedback"
+                  sourceRef="gateway_further_discussion"
+                  targetRef="task_formulate"/>
+
+    <!-- ============================================================
+         USER TASK 3: Formulate and submit structured feedback
+         User fills in a structured feedback form (caseId, slideId,
+         feedbackText, revisedAnnotation).
+         ============================================================ -->
+    <userTask id="task_formulate"
+              name="Formulate and submit structured feedback"
+              camunda:formKey="app:formulate-feedback">
+      <incoming>flow_to_formulate</incoming>
+      <outgoing>flow_formulate_record</outgoing>
+    </userTask>
+
+    <!-- ============================================================
+         SERVICE TASK: Record feedback for model improvement
+         Worker submits feedback to the Active Learning microservice.
+         ============================================================ -->
+    <serviceTask id="task_record_feedback"
+                 name="Record feedback for model improvement"
+                 camunda:type="external"
+                 camunda:topic="record-feedback">
+      <incoming>flow_formulate_record</incoming>
+      <outgoing>flow_record_collect</outgoing>
+    </serviceTask>
+
+    <!-- ============================================================
+         SERVICE TASK: Collect data, feedback, and corrections for update
+         Worker retrieves the full feedback queue from Active Learning.
+         ============================================================ -->
+    <serviceTask id="task_collect_data"
+                 name="Collect data, feedback, and corrections for update"
+                 camunda:type="external"
+                 camunda:topic="collect-data">
+      <incoming>flow_record_collect</incoming>
+      <outgoing>flow_collect_refine</outgoing>
+    </serviceTask>
+
+    <!-- ============================================================
+         SERVICE TASK: Refine and process annotation dataset
+         Worker preprocesses the collected data (simulated step).
+         ============================================================ -->
+    <serviceTask id="task_refine_dataset"
+                 name="Refine and process annotation dataset"
+                 camunda:type="external"
+                 camunda:topic="refine-dataset">
+      <incoming>flow_collect_refine</incoming>
+      <outgoing>flow_refine_train</outgoing>
+    </serviceTask>
+
+    <!-- ============================================================
+         SERVICE TASK: Run model training or update
+         Worker triggers training via Active Learning service.
+         ============================================================ -->
+    <serviceTask id="task_run_training"
+                 name="Run model training or update"
+                 camunda:type="external"
+                 camunda:topic="run-training">
+      <incoming>flow_refine_train</incoming>
+      <outgoing>flow_train_confirm</outgoing>
+    </serviceTask>
+
+    <!-- ============================================================
+         USER TASK 4: Confirm deploy updated model or rollback
+         User reviews training results and selects deploy or rollback.
+         Sets `deployAction` = "deploy" | "rollback".
+         ============================================================ -->
+    <userTask id="task_confirm_deploy"
+              name="Confirm deploy updated model or rollback"
+              camunda:formKey="app:confirm-deploy">
+      <incoming>flow_train_confirm</incoming>
+      <outgoing>flow_confirm_deploy</outgoing>
+    </userTask>
+
+    <!-- ============================================================
+         SERVICE TASK: Deploy updated model or roll back
+         Worker calls Active Learning deploy endpoint with the
+         action chosen by the user (deploy/rollback).
+         ============================================================ -->
+    <serviceTask id="task_deploy_model"
+                 name="Deploy updated model or roll back"
+                 camunda:type="external"
+                 camunda:topic="deploy-model">
+      <incoming>flow_confirm_deploy</incoming>
+      <outgoing>flow_deploy_end</outgoing>
+    </serviceTask>
+
+    <!-- ============================================================
+         END EVENT
+         ============================================================ -->
+    <endEvent id="end" name="Model updated">
+      <incoming>flow_deploy_end</incoming>
+    </endEvent>
+
+    <!-- ============================================================
+         SEQUENCE FLOWS
+         ============================================================ -->
+    <sequenceFlow id="flow_start_auth"      sourceRef="start"              targetRef="task_authenticate"/>
+    <sequenceFlow id="flow_auth_discuss"    sourceRef="task_authenticate"  targetRef="task_discuss"/>
+    <sequenceFlow id="flow_discuss_retrieve" sourceRef="task_discuss"       targetRef="task_retrieve_ai"/>
+    <sequenceFlow id="flow_retrieve_gateway" sourceRef="task_retrieve_ai"   targetRef="gateway_further_discussion"/>
+    <sequenceFlow id="flow_formulate_record" sourceRef="task_formulate"     targetRef="task_record_feedback"/>
+    <sequenceFlow id="flow_record_collect"   sourceRef="task_record_feedback" targetRef="task_collect_data"/>
+    <sequenceFlow id="flow_collect_refine"   sourceRef="task_collect_data"  targetRef="task_refine_dataset"/>
+    <sequenceFlow id="flow_refine_train"     sourceRef="task_refine_dataset" targetRef="task_run_training"/>
+    <sequenceFlow id="flow_train_confirm"    sourceRef="task_run_training"  targetRef="task_confirm_deploy"/>
+    <sequenceFlow id="flow_confirm_deploy"   sourceRef="task_confirm_deploy" targetRef="task_deploy_model"/>
+    <sequenceFlow id="flow_deploy_end"       sourceRef="task_deploy_model"  targetRef="end"/>
+
+  </process>
+
+</definitions>
